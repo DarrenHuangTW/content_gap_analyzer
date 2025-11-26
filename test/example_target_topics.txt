@@ -1,0 +1,18 @@
+Python for Beginners
+Machine Learning Fundamentals
+Content Marketing Strategy
+React Component Patterns
+CSS Grid Layout
+Git Version Control
+Web Security Best Practices
+Database Design and Optimization
+Advanced Python Generators
+How to bake a cake
+Vue.js Components
+GraphQL API Development
+Kubernetes for Developers
+TypeScript for Beginners
+Serverless Architecture
+DevOps Automation
+Mobile App Development
+Blockchain Technology

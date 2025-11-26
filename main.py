@@ -538,7 +538,52 @@ def main():
         - ❌ **GAP**: AI confirms content gap
         - ✅ **COVERED**: AI confirms adequate coverage
         - 🤔 **REVIEW REQUIRED**: Needs human judgment
+        
+        ---
+        
+        ## 🚀 Try the Demo
+        
+        Want to test the tool quickly? Use these sample files:
+        
+        **📁 Sample CSV File:** [Download example_existing_content.csv](https://raw.githubusercontent.com/DarrenHuangTW/content_gap_analyzer/main/test/example_existing_content.csv)
+        
+        **🎯 Sample Target Topics:**
+        ```
+        Python for Beginners
+        Machine Learning Fundamentals
+        Content Marketing Strategy
+        React Component Patterns
+        CSS Grid Layout
+        Git Version Control
+        Web Security Best Practices
+        Database Design and Optimization
+        Advanced Python Generators
+        How to bake a cake
+        Vue.js Components
+        GraphQL API Development
+        Kubernetes for Developers
+        TypeScript for Beginners
+        Serverless Architecture
+        DevOps Automation
+        Mobile App Development
+        Blockchain Technology
+        ```
+        
+        **💡 What to expect:** The demo will show that topics like "How to bake a cake" are clear content gaps, while programming topics have varying levels of coverage based on your existing content library.
         """)
+    
+    # Attribution section
+    st.markdown("---")
+    st.markdown(
+        """
+        <div style="text-align: center; color: #666; font-size: 0.8em; margin-top: 2em;">
+            Built by <a href="https://www.linkedin.com/in/hunghsunhuang/" target="_blank" style="color: #0066cc;">Darren Huang</a> 
+            and <a href="https://claude.ai/code" target="_blank" style="color: #0066cc;">Claude Code</a> • 
+            Feel free to connect on LinkedIn!
+        </div>
+        """, 
+        unsafe_allow_html=True
+    )
 
 if __name__ == "__main__":
     main()
