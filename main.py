@@ -5,6 +5,7 @@ from openai import OpenAI
 from sklearn.metrics.pairwise import cosine_similarity
 import io
 import json
+import ast
 
 def preprocess_existing_content(df):
     """Combine title and description into a single text field for embedding"""
@@ -20,6 +21,87 @@ def preprocess_target_topics(topics_text):
     
     topics = [topic.strip() for topic in topics_text.split('\n') if topic.strip()]
     return topics
+
+def detect_embedding_column(df):
+    """Detect if DataFrame contains embedding column and its status"""
+    embedding_columns = [col for col in df.columns if 'embedding' in col.lower()]
+    
+    if not embedding_columns:
+        return {'status': 'none', 'column': None, 'valid_count': 0, 'total_count': len(df)}
+    
+    # Use the first embedding column found
+    embedding_col = embedding_columns[0]
+    
+    # Check for valid embeddings
+    valid_embeddings = 0
+    invalid_embeddings = 0
+    
+    for idx, value in df[embedding_col].items():
+        if pd.isna(value) or value == '' or value is None:
+            continue
+            
+        try:
+            # Try to parse as list
+            if isinstance(value, str):
+                parsed = ast.literal_eval(value)
+            else:
+                parsed = value
+                
+            if isinstance(parsed, list) and len(parsed) == 1536:
+                valid_embeddings += 1
+            else:
+                invalid_embeddings += 1
+        except:
+            invalid_embeddings += 1
+    
+    total_rows = len(df)
+    
+    if valid_embeddings == 0:
+        return {'status': 'none', 'column': embedding_col, 'valid_count': 0, 'total_count': total_rows}
+    elif valid_embeddings == total_rows:
+        return {'status': 'full', 'column': embedding_col, 'valid_count': valid_embeddings, 'total_count': total_rows}
+    else:
+        return {'status': 'partial', 'column': embedding_col, 'valid_count': valid_embeddings, 'total_count': total_rows}
+
+def parse_existing_embeddings(df, embedding_column):
+    """Parse existing embeddings from DataFrame"""
+    embeddings = []
+    valid_indices = []
+    
+    for idx, value in df[embedding_column].items():
+        if pd.isna(value) or value == '' or value is None:
+            embeddings.append(None)
+        else:
+            try:
+                if isinstance(value, str):
+                    parsed = ast.literal_eval(value)
+                else:
+                    parsed = value
+                    
+                if isinstance(parsed, list) and len(parsed) == 1536:
+                    embeddings.append(np.array(parsed))
+                    valid_indices.append(idx)
+                else:
+                    embeddings.append(None)
+            except:
+                embeddings.append(None)
+    
+    return embeddings, valid_indices
+
+def add_embeddings_to_dataframe(df, embeddings, embedding_column='embedding_text-embedding-3-small'):
+    """Add embeddings to DataFrame as string representation"""
+    df_with_embeddings = df.copy()
+    
+    # Convert embeddings to string format for CSV storage
+    embedding_strings = []
+    for embedding in embeddings:
+        if embedding is not None:
+            embedding_strings.append(str(embedding.tolist()))
+        else:
+            embedding_strings.append('')
+    
+    df_with_embeddings[embedding_column] = embedding_strings
+    return df_with_embeddings
 
 def get_embedding(text, client):
     """Get embedding for a single text using OpenAI API"""
@@ -217,18 +299,66 @@ def analyze_content_gaps(existing_content, target_topics, openai_api_key):
         # Preprocess existing content
         processed_content = preprocess_existing_content(existing_content)
         
-        with st.spinner("Getting embeddings for existing content..."):
-            # Create progress bar for existing content embeddings
-            progress_existing = st.progress(0)
-            existing_embeddings = get_embeddings_batch(
-                processed_content['combined_text'].tolist(), 
-                client, 
-                progress_existing
-            )
+        # Check for existing embeddings
+        embedding_info = detect_embedding_column(existing_content)
+        
+        if embedding_info['status'] == 'full':
+            st.success(f"✅ Found embeddings for all {embedding_info['total_count']} articles. Skipping embedding generation.")
             
-            if existing_embeddings is None:
-                st.error("Failed to get embeddings for existing content")
-                return
+            # Parse existing embeddings
+            existing_embeddings_list, _ = parse_existing_embeddings(existing_content, embedding_info['column'])
+            existing_embeddings = np.array([emb for emb in existing_embeddings_list if emb is not None])
+            
+        elif embedding_info['status'] == 'partial':
+            st.info(f"🔄 Found embeddings for {embedding_info['valid_count']}/{embedding_info['total_count']} articles. Generating embeddings for {embedding_info['total_count'] - embedding_info['valid_count']} new articles...")
+            
+            # Parse existing embeddings
+            existing_embeddings_list, valid_indices = parse_existing_embeddings(existing_content, embedding_info['column'])
+            
+            # Generate embeddings for missing ones
+            missing_indices = [i for i in range(len(processed_content)) if i not in valid_indices]
+            
+            if missing_indices:
+                missing_texts = [processed_content.iloc[i]['combined_text'] for i in missing_indices]
+                
+                with st.spinner("Generating embeddings for new content..."):
+                    progress_missing = st.progress(0)
+                    new_embeddings = get_embeddings_batch(missing_texts, client, progress_missing)
+                    
+                    if new_embeddings is None:
+                        st.error("Failed to get embeddings for new content")
+                        return
+                
+                # Combine existing and new embeddings
+                for i, missing_idx in enumerate(missing_indices):
+                    existing_embeddings_list[missing_idx] = new_embeddings[i]
+            
+            existing_embeddings = np.array([emb for emb in existing_embeddings_list if emb is not None])
+            
+            # Store updated embeddings for download
+            st.session_state['embeddings_for_download'] = existing_embeddings_list
+            st.session_state['original_content_for_download'] = existing_content
+            
+        else:
+            # No embeddings found, generate all
+            st.info(f"🔄 No embeddings found. Generating embeddings for all {len(processed_content)} articles...")
+            
+            with st.spinner("Getting embeddings for existing content..."):
+                # Create progress bar for existing content embeddings
+                progress_existing = st.progress(0)
+                existing_embeddings = get_embeddings_batch(
+                    processed_content['combined_text'].tolist(), 
+                    client, 
+                    progress_existing
+                )
+                
+                if existing_embeddings is None:
+                    st.error("Failed to get embeddings for existing content")
+                    return
+            
+            # Store embeddings for download
+            st.session_state['embeddings_for_download'] = existing_embeddings
+            st.session_state['original_content_for_download'] = existing_content
         
         with st.spinner("Getting embeddings for target topics..."):
             # Create progress bar for target topic embeddings  
@@ -370,36 +500,11 @@ def display_results():
         
         # Results table
         st.subheader("📊 Detailed Results")
-        
-        # Add filtering options if AI assessment is available
-        if has_ai_assessment:
-            col1, col2 = st.columns(2)
-            with col1:
-                similarity_filter = st.selectbox(
-                    "Similarity Status",
-                    ["All", "🔴 GAP", "🟡 Potential Gap", "🟢 Covered"],
-                    key="similarity_filter"
-                )
-            with col2:
-                ai_filter = st.selectbox(
-                    "AI Assessment",
-                    ["All", "❌ GAP", "🤔 REVIEW REQUIRED", "✅ COVERED"],
-                    key="ai_filter"
-                )
-            
-            # Apply filters
-            filtered_df = results['results_df'].copy()
-            if similarity_filter != "All":
-                filtered_df = filtered_df[filtered_df['Status'] == similarity_filter]
-            if ai_filter != "All":
-                filtered_df = filtered_df[filtered_df['AI Assessment'] == ai_filter]
-            
-            st.dataframe(filtered_df, width="stretch")
-        else:
-            st.dataframe(results['results_df'], width="stretch")
+        st.dataframe(results['results_df'], width="stretch")
         
         # Export and clear buttons
-        col1, col2 = st.columns([3, 1])
+        col1, col2, col3 = st.columns([2, 2, 1])
+        
         with col1:
             export_df = results['results_df']
             csv_data = export_df.to_csv(index=False)
@@ -411,9 +516,34 @@ def display_results():
                 mime="text/csv",
                 key="download_csv_button"
             )
+        
         with col2:
+            # CSV with embeddings download button
+            if 'embeddings_for_download' in st.session_state and 'original_content_for_download' in st.session_state:
+                original_df = st.session_state['original_content_for_download']
+                embeddings = st.session_state['embeddings_for_download']
+                
+                # Create DataFrame with embeddings
+                df_with_embeddings = add_embeddings_to_dataframe(original_df, embeddings)
+                csv_with_embeddings = df_with_embeddings.to_csv(index=False)
+                
+                st.download_button(
+                    label="💾 Download CSV with Embeddings",
+                    data=csv_with_embeddings,
+                    file_name=f"content_with_embeddings_{pd.Timestamp.now().strftime('%Y%m%d_%H%M%S')}.csv",
+                    mime="text/csv",
+                    key="download_embeddings_csv_button",
+                    help="Download your original content with embeddings included for faster future analysis"
+                )
+        
+        with col3:
             if st.button("🗑️ Clear Data", key="clear_data_button"):
-                del st.session_state['analysis_results']
+                if 'analysis_results' in st.session_state:
+                    del st.session_state['analysis_results']
+                if 'embeddings_for_download' in st.session_state:
+                    del st.session_state['embeddings_for_download']
+                if 'original_content_for_download' in st.session_state:
+                    del st.session_state['original_content_for_download']
                 st.rerun()
 
 st.set_page_config(
@@ -522,12 +652,15 @@ def main():
         - `Title`: The title of your article
         - `Description`: Meta description or summary of the content
         - `URL` (optional): Link to the article
+        - `embedding_text-embedding-3-small` (optional): Pre-computed embeddings to skip API calls
         
         **Step 3:** Enter target topics you want to analyze (one per line)
         
         **Step 4:** Click "Analyze Content Gaps" to identify missing content
         
-        **Step 5 (Optional):** Click "AI Relevance Assessment" for deeper validation
+        **Step 5 (Optional):** Download CSV with embeddings for future analysis
+        
+        **Step 6 (Optional):** Click "AI Relevance Assessment" for deeper validation
         
         **Results will show:**
         - 🔴 **GAP** (< 0.6): High priority content gaps
@@ -538,6 +671,21 @@ def main():
         - ❌ **GAP**: AI confirms content gap
         - ✅ **COVERED**: AI confirms adequate coverage
         - 🤔 **REVIEW REQUIRED**: Needs human judgment
+        
+        ---
+        
+        ## 🚀 Speed Up Your Analysis with Embedding Cache
+        
+        **Save time and API costs by reusing embeddings:**
+        
+        1. **First analysis:** Upload your CSV → Download "CSV with Embeddings"
+        2. **Future analysis:** Upload the CSV with embeddings → Skip embedding generation
+        3. **Partial updates:** Add new articles to your CSV with embeddings → Tool automatically detects and embeds only new content
+        
+        **Benefits:**
+        - ⚡ **Faster analysis** (skip embedding generation for existing content)
+        - 💰 **Lower API costs** (only pay for new content embeddings)
+        - 🔄 **Incremental updates** (perfect for growing content libraries)
         
         ---
         
